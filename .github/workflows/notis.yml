@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths: [nyhet.json]
+  workflow_dispatch:
 
 jobs:
   notis:
@@ -16,6 +17,7 @@ jobs:
         env:
           API_KEY: ${{ secrets.ONESIGNAL_API_KEY }}
           BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
         run: |
           cat > "$RUNNER_TEMP/notis.js" <<'JS'
           const fs = require('fs');
@@ -25,17 +27,26 @@ jobs:
           const tolka = (s) => { try { return JSON.parse(s); } catch (e) { return null; } };
 
           (async () => {
-            const nu = tolka(fs.readFileSync('nyhet.json', 'utf8')) || {};
-            let forr = null;
+            const manuell = process.env.EVENT === 'workflow_dispatch';
+            const nu = tolka(fs.readFileSync('nyhet.json', 'utf8'));
+            if (!nu) { console.log('FEL: nyhet.json är ogiltig JSON (kontrollera citattecken och att det inte finns riktiga radbrytningar i texten).'); process.exit(1); }
+
+            let forr = {};
+            let fanns = true;
             try {
-              forr = tolka(execFileSync('git', ['show', process.env.BEFORE + ':nyhet.json'], { encoding: 'utf8' }));
-            } catch (e) {}
+              const gammal = execFileSync('git', ['show', process.env.BEFORE + ':nyhet.json'], { encoding: 'utf8' });
+              forr = tolka(gammal) || {};
+            } catch (e) { fanns = false; }
+
             const appId = (fs.readFileSync('index.html', 'utf8').match(/oneSignalAppId\s*:\s*"([^"]*)"/) || [])[1];
 
-            if (!forr) return console.log('Första versionen av nyhet.json, ingen notis skickas.');
-            if (nu.text === forr.text) return console.log('Nyheten är oförändrad.');
-            if (!nu.rubrik || !nu.text) return console.log('Nyhetsrutan är tom eller dold.');
-            if (!appId || !process.env.API_KEY) return console.log('App ID eller API-nyckel saknas.');
+            if (!manuell) {
+              if (!fanns) return console.log('Första versionen av nyhet.json, ingen notis skickas.');
+              if (nu.text === forr.text) return console.log('Nyheten är oförändrad (bara rubriken eller annat ändrades), ingen notis skickas.');
+            }
+            if (!nu.rubrik || !nu.text) return console.log('Rubrik eller text är tom, ingen notis skickas.');
+            if (!appId) { console.log('FEL: hittar inget oneSignalAppId i index.html.'); process.exit(1); }
+            if (!process.env.API_KEY) { console.log('FEL: hemligheten ONESIGNAL_API_KEY saknas i GitHub (Settings, Secrets and variables, Actions).'); process.exit(1); }
 
             // Vänta tills den nya texten finns publicerad (högst ca 5 min)
             for (let i = 0; i < 30; i++) {
